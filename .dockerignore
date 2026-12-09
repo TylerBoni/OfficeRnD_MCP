@@ -1,0 +1,12 @@
+**
+!package.json
+!package-lock.json
+!tsconfig*.json
+!packages/
+!packages/*/
+!packages/*/package.json
+!packages/*/tsconfig*.json
+!packages/*/src/
+!packages/*/src/**
+!deploy/
+!deploy/*.mjs

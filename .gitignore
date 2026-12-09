@@ -68,3 +68,7 @@ Thumbs.db
 # --- Package tarballs (npm pack / release artifacts) ---
 *.tgz
 artifacts/
+
+# Local Compose credentials and IPC
+*.env
+ipc/

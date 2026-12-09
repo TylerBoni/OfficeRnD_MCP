@@ -4,6 +4,11 @@ import { HttpClient } from './http/client.js';
 import { fetchAllPages } from './http/pagination.js';
 import type { OfficeRnDConfig } from './types.js';
 
+function itemPath(path: string, id: string): string {
+  if (!id || id === '.' || id === '..') throw new Error('Expected a resource ID');
+  return `${path}/${encodeURIComponent(id)}`;
+}
+
 export class OfficeRnDClient {
   readonly http: HttpClient;
   readonly tokenManager: TokenManager;
@@ -29,7 +34,7 @@ export class OfficeRnDClient {
   }
 
   async get<T>(path: string, id: string): Promise<T> {
-    return this.http.get<T>(`${path}/${id}`);
+    return this.http.get<T>(itemPath(path, id));
   }
 
   async create<T>(path: string, data: unknown): Promise<T> {
@@ -37,26 +42,28 @@ export class OfficeRnDClient {
   }
 
   async update<T>(path: string, id: string, data: unknown): Promise<T> {
-    return this.http.patch<T>(`${path}/${id}`, data);
+    const target = itemPath(path, id);
+    return this.config.apiVersion === 'v1'
+      ? this.http.patch<T>(target, data)
+      : this.http.put<T>(target, data);
   }
 
   async delete(path: string, id: string): Promise<void> {
-    await this.http.delete(`${path}/${id}`);
+    await this.http.delete(itemPath(path, id));
   }
 
   async count(
     path: string,
     params?: Record<string, string | number | boolean | undefined>,
   ): Promise<number> {
-    try {
-      const result = await this.http.get<{ count: number } | number>(`${path}/count`, params);
-      if (typeof result === 'number') {
-        return result;
-      }
-      return result.count;
-    } catch {
-      const items = await this.list<unknown>(path, params);
-      return items.length;
+    const result = await this.http.get<{ total?: number; count?: number } | number>(
+      `${path}/count`,
+      params,
+    );
+    const total = typeof result === 'number' ? result : (result?.total ?? result?.count);
+    if (typeof total !== 'number' || !Number.isSafeInteger(total) || total < 0) {
+      throw new Error(`Unexpected count response for ${path}`);
     }
+    return total;
   }
 }

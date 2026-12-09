@@ -38,3 +38,25 @@ jobs:
 
       - name: Run tests
         run: npm test
+
+      - name: Verify audit coverage
+        run: python3 scripts/check-tool-audit.py
+
+  compose:
+    name: Compose build and private MCP discovery
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Start with synthetic credentials and test socket discovery
+        run: |
+          umask 077
+          mkdir -m 700 ipc
+          printf 'MCP_UID=%s\nMCP_GID=%s\n' "$(id -u)" "$(id -g)" > .env
+          printf '%s\n' OFFICERND_CLIENT_ID=dummy OFFICERND_CLIENT_SECRET=dummy OFFICERND_ORG=test OFFICERND_SCOPES=flex.community.members.read > credentials.env
+          docker compose config --quiet
+          docker compose up -d --build --wait
+          python3 deploy/check.py --discovery-only "$PWD/ipc/mcp.sock"
+          python3 deploy/test-relay.py "$PWD/ipc/mcp.sock"
+      - name: Stop Compose
+        if: always()
+        run: docker compose down

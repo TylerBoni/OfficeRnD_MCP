@@ -54,11 +54,12 @@ export function activate(context: vscode.ExtensionContext): void {
       }
 
       const orgSlug = await vscode.window.showInputBox({
-        prompt: 'Organization Slug (optional)',
+        prompt: 'Organization Slug',
         ignoreFocusOut: true,
         placeHolder: 'e.g. my-coworking-space',
       });
 
+      if (!orgSlug?.trim()) return;
       await context.secrets.store(SECRET_KEY_CLIENT_ID, clientId);
       await context.secrets.store(SECRET_KEY_CLIENT_SECRET, clientSecret);
 
@@ -178,7 +179,7 @@ export function activate(context: vscode.ExtensionContext): void {
 
       const config = vscode.workspace.getConfiguration();
       const orgSlug = config.get<string>(CONFIG_KEY_ORG_SLUG, '');
-      const apiVersion = config.get<string>(CONFIG_KEY_API_VERSION, 'v2');
+      const scopes = normalizeScopes(config.get<string[]>(CONFIG_KEY_SCOPES, []));
       const mcpConfig = {
         servers: {
           officernd: {
@@ -186,8 +187,9 @@ export function activate(context: vscode.ExtensionContext): void {
             env: {
               OFFICERND_CLIENT_ID: '${env:OFFICERND_CLIENT_ID}',
               OFFICERND_CLIENT_SECRET: '${env:OFFICERND_CLIENT_SECRET}',
-              ...(orgSlug ? { OFFICERND_ORG: orgSlug } : {}),
-              OFFICERND_API_VERSION: apiVersion,
+              OFFICERND_ORG: orgSlug || '${env:OFFICERND_ORG}',
+              OFFICERND_SCOPES: scopes.join(' ') || '${env:OFFICERND_SCOPES}',
+              OFFICERND_API_VERSION: 'v2',
             },
           },
         },
