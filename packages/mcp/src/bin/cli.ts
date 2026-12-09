@@ -6,22 +6,29 @@ import { createServer } from '../server.js';
 const clientId = process.env.OFFICERND_CLIENT_ID;
 const clientSecret = process.env.OFFICERND_CLIENT_SECRET;
 const organizationSlug = process.env.OFFICERND_ORG;
-const apiVersion = process.env.OFFICERND_API_VERSION as 'v1' | 'v2' | undefined;
+if (process.env.OFFICERND_API_VERSION && process.env.OFFICERND_API_VERSION !== 'v2') {
+  throw new Error('The MCP tools require OfficeRnD Flex API v2.');
+}
 const scopesRaw = process.env.OFFICERND_SCOPES;
 const scopes = scopesRaw ? scopesRaw.split(/[,\s]+/).filter(Boolean) : undefined;
 
 let initialClient: OfficeRnDClient | null = null;
 
-if (clientId && clientSecret) {
+if (clientId || clientSecret) {
+  if (!clientId || !clientSecret || !organizationSlug || !scopes?.length) {
+    throw new Error(
+      'Set OFFICERND_CLIENT_ID, OFFICERND_CLIENT_SECRET, OFFICERND_ORG and OFFICERND_SCOPES.',
+    );
+  }
   initialClient = new OfficeRnDClient({
     clientId,
     clientSecret,
     organizationSlug,
-    apiVersion: apiVersion ?? 'v2',
+    apiVersion: 'v2',
     scopes,
   });
   process.stderr.write(
-    'OfficeRnD MCP server running on stdio (authenticated via environment variables)\n',
+    'OfficeRnD MCP server running on stdio (configured via environment variables)\n',
   );
 } else {
   process.stderr.write(

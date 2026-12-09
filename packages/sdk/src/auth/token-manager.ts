@@ -70,15 +70,41 @@ export class TokenManager {
       method: 'POST',
       headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
       body: body.toString(),
+      redirect: 'error',
     });
 
     if (!response.ok) {
-      const text = await response.text().catch(() => '');
-      this.logger.error({ status: response.status, body: text }, 'Token fetch failed');
-      throw new Error(`OAuth2 token request failed: ${response.status} ${text}`.trim());
+      // The identity provider may echo sensitive request data. Surface only a known code.
+      const error = await response.json().catch(() => null);
+      const known = [
+        'invalid_client',
+        'invalid_scope',
+        'invalid_request',
+        'unsupported_grant_type',
+      ];
+      const candidate =
+        typeof error === 'object' && error !== null && 'error' in error ? error.error : undefined;
+      const code =
+        typeof candidate === 'string' && known.includes(candidate) ? candidate : undefined;
+      this.logger.error({ status: response.status, code }, 'Token fetch failed');
+      throw new Error(`OAuth2 token request failed: ${response.status}${code ? ' ' + code : ''}`);
     }
 
     const data = (await response.json()) as TokenResponse;
+    if (
+      typeof data.access_token !== 'string' ||
+      !data.access_token ||
+      !Number.isFinite(data.expires_in) ||
+      data.expires_in <= 0
+    ) {
+      throw new Error('OfficeRnD returned an invalid token response');
+    }
+    if (typeof data.scope === 'string' && scopes?.length) {
+      const granted = new Set(data.scope.split(/\s+/));
+      const missing = scopes.filter((scope) => !granted.has(scope));
+      if (missing.length)
+        throw new Error(`OfficeRnD did not grant the requested scopes: ${missing.join(' ')}`);
+    }
     this.cachedToken = data.access_token;
     this.tokenExpiresAt = Date.now() / 1000 + data.expires_in;
     this.logger.debug({ expiresIn: data.expires_in }, 'Token acquired');

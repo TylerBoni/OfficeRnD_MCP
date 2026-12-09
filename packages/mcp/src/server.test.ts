@@ -1,5 +1,6 @@
+import { AjvJsonSchemaValidator } from '@modelcontextprotocol/sdk/validation/ajv';
 import { describe, expect, it, vi } from 'vitest';
-import { CallToolRequestSchema } from '@modelcontextprotocol/sdk/types.js';
+import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 import { buildTools, createServer } from './server.js';
 
 function createMockClient() {
@@ -39,15 +40,54 @@ async function invokeRequestHandler<T>(
 }
 
 describe('createServer', () => {
-  it('generates tools from the registry with at least 130 tools', () => {
-    const tools = buildTools({ current: createMockClient() as never });
-    expect(tools.length).toBeGreaterThanOrEqual(130);
+  it('generates uniquely named tools with member reads and writes', () => {
+    const names = buildTools({ current: createMockClient() as never }).map((t) => t.name);
+    expect(new Set(names).size).toEqual(names.length);
+    const validator = new AjvJsonSchemaValidator();
+    for (const tool of buildTools({ current: null })) {
+      expect(() => validator.getValidator(tool.inputSchema), tool.name).not.toThrow();
+    }
+    expect(names).toEqual(expect.arrayContaining(['list_members', 'get_member', 'update_member']));
   });
 
-  it('configure_officernd tool is always present', () => {
-    const tools = buildTools({ current: null });
-    const configureTool = tools.find((t) => t.name === 'configure_officernd');
-    expect(configureTool).toBeDefined();
+  it('never lists or dispatches configure_officernd in an env-configured session', async () => {
+    const server = createServer(createMockClient() as never);
+    const listing = await invokeRequestHandler<{ tools: { name: string }[] }>(
+      server,
+      ListToolsRequestSchema,
+      {},
+    );
+    expect(listing.tools.map((t) => t.name)).not.toContain('configure_officernd');
+    const result = await invokeRequestHandler<{ isError: boolean; content: { text: string }[] }>(
+      server,
+      CallToolRequestSchema,
+      { name: 'configure_officernd', arguments: {} },
+    );
+    expect(result.isError).toBe(true);
+    expect(result.content[0].text).toContain('Unknown tool');
+  });
+
+  it('rejects missing required arguments before making a request', async () => {
+    const client = createMockClient();
+    const result = await invokeRequestHandler<{ isError: boolean; content: { text: string }[] }>(
+      createServer(client as never),
+      CallToolRequestSchema,
+      { name: 'delete_member', arguments: {} },
+    );
+    expect(result.isError).toBe(true);
+    expect(result.content[0].text).toContain('Invalid arguments');
+    expect(client.delete).not.toHaveBeenCalled();
+  });
+
+  it('advertises read/write/destructive hints on listed tools', async () => {
+    const server = createServer(createMockClient() as never);
+    const listing = await invokeRequestHandler<{
+      tools: { name: string; annotations: Record<string, boolean> }[];
+    }>(server, ListToolsRequestSchema, {});
+    const hints = Object.fromEntries(listing.tools.map((t) => [t.name, t.annotations]));
+    expect(hints.list_members.readOnlyHint).toBe(true);
+    expect(hints.create_member).toMatchObject({ readOnlyHint: false, destructiveHint: false });
+    expect(hints.delete_member).toMatchObject({ readOnlyHint: false, destructiveHint: true });
   });
 
   it('configure_officernd tool is listed first', () => {
@@ -64,6 +104,7 @@ describe('createServer', () => {
       clientId: 'test-id',
       clientSecret: 'test-secret',
       orgSlug: 'my-org',
+      scopes: 'flex.community.members.read',
     })) as { success: boolean; message: string };
 
     expect(result.success).toBe(true);
@@ -146,11 +187,9 @@ describe('createServer', () => {
 
     expect(toolNames).toEqual(
       expect.arrayContaining([
-        'find_available_rooms',
         'find_memberships_expiring_soon',
         'get_todays_visitors',
         'get_todays_bookings',
-        'get_unpaid_invoices',
         'get_members_by_company',
         'get_active_members',
         'get_inventory',
@@ -186,9 +225,9 @@ describe('createServer', () => {
 
     await tool?.handler({ locationId: 'office-1' });
 
-    expect(client.list).toHaveBeenCalledWith('/resources', { officeId: 'office-1' });
-    expect(client.list).toHaveBeenCalledWith('/resource-types', { officeId: 'office-1' });
-    expect(client.list).toHaveBeenCalledWith('/resource-rates', { officeId: 'office-1' });
+    expect(client.list).toHaveBeenCalledWith('/resources', { location: 'office-1' });
+    expect(client.list).toHaveBeenCalledWith('/resource-types', {});
+    expect(client.list).toHaveBeenCalledWith('/resource-rates', {});
   });
 
   it('get_resource_rate_cancellation_policy calls client.get with the nested path', async () => {
@@ -199,37 +238,22 @@ describe('createServer', () => {
 
     await tool?.handler({ resourceRateId: 'rate-1' });
 
-    expect(client.get).toHaveBeenCalledWith('/resource-rates/rate-1', 'cancellation-policy');
+    expect(client.http.get).toHaveBeenCalledWith('/resource-rates/rate-1/cancellation-policy');
   });
 
-  it('preview_checkout calls client.http.get with /checkout/summary', async () => {
+  it.each([
+    ['preview_checkout', '/checkout/summary'],
+    ['execute_checkout', '/checkout'],
+  ])('%s submits a POST to %s', async (name, path) => {
     const client = createMockClient();
-    const tool = buildTools({ current: client as never }).find(
-      (entry) => entry.name === 'preview_checkout',
-    );
-
-    const result = await tool?.handler({ filters: { memberId: 'member-1', planId: 'plan-1' } });
-
-    expect(client.http.get).toHaveBeenCalledWith('/checkout/summary', {
-      memberId: 'member-1',
-      planId: 'plan-1',
-    });
-    expect(result).toEqual({ total: 100, fees: [] });
-  });
-
-  it('execute_checkout calls client.http.post with /checkout', async () => {
-    const client = createMockClient();
-    const tool = buildTools({ current: client as never }).find(
-      (entry) => entry.name === 'execute_checkout',
-    );
-
-    const result = await tool?.handler({ data: { memberId: 'member-1', planId: 'plan-1' } });
-
-    expect(client.http.post).toHaveBeenCalledWith('/checkout', {
-      memberId: 'member-1',
-      planId: 'plan-1',
-    });
-    expect(result).toEqual({ id: 'checkout-1', status: 'completed' });
+    const tool = buildTools({ current: client as never }).find((t) => t.name === name)!;
+    const data = {
+      member: 'member-1',
+      booking: { resource: 'room-1', start: '2027-01-01T12:00:00Z', end: '2027-01-01T13:00:00Z' },
+      ...(name === 'execute_checkout' ? { options: {} } : {}),
+    };
+    await tool.handler({ data });
+    expect(client.http.post).toHaveBeenCalledWith(path, data);
   });
 
   it('health_check reports not configured when client is null', async () => {

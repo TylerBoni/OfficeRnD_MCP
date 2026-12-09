@@ -1,10 +1,11 @@
+import { AjvJsonSchemaValidator } from '@modelcontextprotocol/sdk/validation/ajv';
+import { checkoutSchemas } from './checkout-schemas.js';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 import { OfficeRnDClient, RESOURCES } from '@officernd/sdk';
 import type { OfficeRnDConfig } from '@officernd/sdk';
 import {
   activeMembers,
-  findAvailableRooms,
   getInventory,
   membersByCompany,
   membershipsExpiringSoon,
@@ -20,251 +21,148 @@ export interface ToolDefinition {
   handler: (args: Record<string, unknown>) => Promise<unknown>;
 }
 
-function pluralize(name: string): string {
-  const irregular: Record<string, string> = {
-    person: 'people',
-    company: 'companies',
-    activity: 'activities',
-    amenity: 'amenities',
-    opportunity: 'opportunities',
-    category: 'categories',
-    country: 'countries',
-    currency: 'currencies',
-    facility: 'facilities',
-    gallery: 'galleries',
-    entry: 'entries',
-    policy: 'policies',
-  };
-  const lower = name.toLowerCase();
-  if (irregular[lower]) {
-    return irregular[lower];
-  }
-  if (
-    lower.endsWith('s') ||
-    lower.endsWith('x') ||
-    lower.endsWith('z') ||
-    lower.endsWith('ch') ||
-    lower.endsWith('sh')
-  ) {
-    return `${lower}es`;
-  }
-  return `${lower}s`;
-}
-
 const NOT_CONFIGURED_MESSAGE =
   'OfficeRnD is not configured. Please call the configure_officernd tool first with your clientId and clientSecret.';
 
 export function buildTools(clientRef: { current: OfficeRnDClient | null }): ToolDefinition[] {
   const tools: ToolDefinition[] = [];
 
-  tools.push({
-    name: 'configure_officernd',
-    description:
-      'Configure the OfficeRnD connection with your OAuth2 credentials. Call this tool first if the server was started without environment variables set. After configuring, all other OfficeRnD tools will be available.',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        clientId: {
-          type: 'string',
-          description: 'Your OfficeRnD OAuth2 Client ID',
+  if (!clientRef.current)
+    tools.push({
+      name: 'configure_officernd',
+      description:
+        'Configure the OfficeRnD connection with your OAuth2 credentials. Call this tool first if the server was started without environment variables set. After configuring, all other OfficeRnD tools will be available.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          clientId: {
+            type: 'string',
+            description: 'Your OfficeRnD OAuth2 Client ID',
+          },
+          clientSecret: {
+            type: 'string',
+            description: 'Your OfficeRnD OAuth2 Client Secret',
+          },
+          orgSlug: {
+            type: 'string',
+            description:
+              'Your organization slug (the subdomain in your OfficeRnD URL, e.g. "my-space" from "my-space.officernd.com")',
+          },
+          apiVersion: {
+            type: 'string',
+            description: 'OfficeRnD Flex API v2',
+            enum: ['v2'],
+          },
+          scopes: {
+            type: 'string',
+            description:
+              'Space-separated OAuth2 scopes (e.g. "flex.community.members.read flex.space.bookings.read")',
+          },
         },
-        clientSecret: {
-          type: 'string',
-          description: 'Your OfficeRnD OAuth2 Client Secret',
-        },
-        orgSlug: {
-          type: 'string',
-          description:
-            'Your organization slug (the subdomain in your OfficeRnD URL, e.g. "my-space" from "my-space.officernd.com")',
-        },
-        apiVersion: {
-          type: 'string',
-          description: 'API version to use: "v2" (default) or "v1"',
-        },
-        scopes: {
-          type: 'string',
-          description:
-            'Space-separated OAuth2 scopes (e.g. "flex.community.members.read flex.space.bookings.read")',
-        },
-        cacheDurationMinutes: {
-          type: 'number',
-          description:
-            'Token cache duration hint in minutes (token caching is managed automatically by the SDK)',
-        },
+        required: ['clientId', 'clientSecret', 'orgSlug', 'scopes'],
       },
-      required: ['clientId', 'clientSecret'],
-    },
-    handler: async (args) => {
-      const config: OfficeRnDConfig = {
-        clientId: String(args.clientId),
-        clientSecret: String(args.clientSecret),
-        organizationSlug: args.orgSlug ? String(args.orgSlug) : undefined,
-        apiVersion: args.apiVersion === 'v1' || args.apiVersion === 'v2' ? args.apiVersion : 'v2',
-        scopes:
-          typeof args.scopes === 'string' && args.scopes.trim()
-            ? args.scopes.trim().split(/\s+/)
-            : undefined,
-      };
-      clientRef.current = new OfficeRnDClient(config);
-      return {
-        success: true,
-        message: `OfficeRnD configured successfully${config.organizationSlug ? ` for organization "${config.organizationSlug}"` : ''}. You can now use all OfficeRnD tools.`,
-      };
-    },
-  });
+      handler: async (args) => {
+        if (clientRef.current) throw new Error('OfficeRnD is already configured for this session.');
+        for (const k of ['clientId', 'clientSecret', 'orgSlug', 'scopes']) {
+          if (typeof args[k] !== 'string' || !(args[k] as string).trim())
+            throw new Error(k + ' is required');
+        }
+        if (args.apiVersion !== undefined && args.apiVersion !== 'v2')
+          throw new Error('Only v2 is supported by these tools');
+        if (!/^[A-Za-z0-9_-]+$/.test(String(args.orgSlug)))
+          throw new Error('Invalid organization slug');
+        const config: OfficeRnDConfig = {
+          clientId: String(args.clientId),
+          clientSecret: String(args.clientSecret),
+          organizationSlug: args.orgSlug ? String(args.orgSlug) : undefined,
+          apiVersion: 'v2',
+          scopes:
+            typeof args.scopes === 'string' && args.scopes.trim()
+              ? args.scopes.trim().split(/\s+/)
+              : undefined,
+        };
+        clientRef.current = new OfficeRnDClient(config);
+        return {
+          success: true,
+          message: `OfficeRnD configured successfully${config.organizationSlug ? ` for organization "${config.organizationSlug}"` : ''}. Run health_check to test connectivity. Permissions depend on granted OAuth scopes.`,
+        };
+      },
+    });
 
   for (const resource of RESOURCES) {
-    const plural = pluralize(resource.name);
-    const resourcePath = resource.path;
-
-    if (resource.operations.includes('list')) {
-      tools.push({
-        name: `list_${plural}`,
-        description: `List all ${plural}. ${resource.description}`,
-        inputSchema: {
+    for (const operation of resource.operations) {
+      const contract = resource.contracts[operation]!;
+      const keys = [...contract.path.matchAll(/\{(\w+)\}/g)].map((match) => match[1]);
+      const properties: Record<string, unknown> = Object.fromEntries(
+        keys.map((key) => [
+          key,
+          { type: 'string', minLength: 1, description: key === 'id' ? 'Record ID' : key },
+        ]),
+      );
+      const required = [...keys];
+      const write = contract.method !== 'GET';
+      const queryName = ['list', 'count'].includes(operation) ? 'filters' : 'query';
+      if (contract.query?.length) {
+        // Flat bracket notation (e.g. status[$in]) is encoded by URLSearchParams.
+        const scalar = { type: ['string', 'number', 'boolean'] };
+        properties[queryName] = {
           type: 'object',
-          properties: {
-            filters: {
-              type: 'object',
-              description: 'Optional filter parameters as key-value pairs',
-              additionalProperties: true,
-            },
-            limit: {
-              type: 'number',
-              description: 'Maximum number of results (default: all)',
-            },
-          },
-        },
+          description:
+            'OfficeRnD query parameters. Use flat bracket keys for operators and comma-separated strings for multi-value filters.',
+          properties: Object.fromEntries(contract.query.map((q) => [q, scalar])),
+          additionalProperties: scalar,
+          required: contract.requireQuery,
+        };
+        if (contract.requireQuery?.length) required.push(queryName);
+      }
+      if (operation === 'list')
+        properties.limit = {
+          type: 'integer',
+          minimum: 1,
+          description: 'Maximum total records across all pages.',
+        };
+      if (contract.body) properties.data = contract.body;
+      if (contract.requireBody) required.push('data');
+      const label = contract.name.replaceAll('_', ' ');
+      tools.push({
+        name: contract.name,
+        description: `${write ? '[WRITE] ' : ''}${label}. ${resource.description}. ${contract.method} ${contract.path}. Scope: ${contract.scope}. https://developer.officernd.com/reference/${contract.doc}`,
+        inputSchema: { type: 'object', required, properties, additionalProperties: false },
         handler: async (args) => {
           const client = clientRef.current;
           if (!client) throw new Error(NOT_CONFIGURED_MESSAGE);
-          const params: Record<string, string | number | boolean | undefined> = {};
-          if (args.filters && typeof args.filters === 'object') {
-            Object.assign(
-              params,
-              args.filters as Record<string, string | number | boolean | undefined>,
-            );
+          const route = contract.path.replace(/\{(\w+)\}/g, (_, key: string) => {
+            const id = args[key];
+            if (typeof id !== 'string' || !id.trim() || id === '.' || id === '..')
+              throw new Error(`Invalid ${key}`);
+            return encodeURIComponent(id);
+          });
+          const query: Record<string, string | number | boolean> = Object.create(null);
+          for (const [k, v] of Object.entries(args[queryName] ?? {})) {
+            if (!contract.query?.includes(k.split('[')[0]))
+              throw new Error(`Undocumented query parameter: ${k}`);
+            if (typeof v !== 'boolean' && typeof v !== 'string' && typeof v !== 'number')
+              throw new Error(`Expected a scalar for ${k}`);
+            query[k] = v;
           }
-          if (typeof args.limit === 'number') {
-            params.$limit = args.limit;
+          if (operation === 'list') {
+            if (typeof args.limit === 'number') query.$limit = args.limit;
+            return client.list(route, query);
           }
-          return client.list(resourcePath, params);
-        },
-      });
-    }
-
-    if (resource.operations.includes('get')) {
-      tools.push({
-        name: `get_${resource.name}`,
-        description: `Get a specific ${resource.name} by ID. ${resource.description}`,
-        inputSchema: {
-          type: 'object',
-          properties: {
-            id: { type: 'string', description: `The ${resource.name} ID` },
-          },
-          required: ['id'],
-        },
-        handler: async (args) => {
-          const client = clientRef.current;
-          if (!client) throw new Error(NOT_CONFIGURED_MESSAGE);
-          return client.get(resourcePath, String(args.id));
-        },
-      });
-    }
-
-    if (resource.operations.includes('count')) {
-      tools.push({
-        name: `count_${plural}`,
-        description: `Count ${plural} matching optional filters. ${resource.description}`,
-        inputSchema: {
-          type: 'object',
-          properties: {
-            filters: {
-              type: 'object',
-              description: 'Optional filter parameters',
-              additionalProperties: true,
-            },
-          },
-        },
-        handler: async (args) => {
-          const client = clientRef.current;
-          if (!client) throw new Error(NOT_CONFIGURED_MESSAGE);
-          const params: Record<string, string | number | boolean | undefined> = {};
-          if (args.filters && typeof args.filters === 'object') {
-            Object.assign(
-              params,
-              args.filters as Record<string, string | number | boolean | undefined>,
-            );
+          if (operation === 'count') return { count: await client.count(resource.path, query) };
+          const hasQuery = Object.keys(query).length !== 0;
+          if (!hasQuery) {
+            if (operation === 'get') return client.get(resource.path, String(args.id));
+            if (operation === 'create') return client.create(route, args.data);
+            if (operation === 'update')
+              return client.update(resource.path, String(args.id), args.data);
+            if (operation === 'delete' && !contract.body) {
+              await client.delete(resource.path, String(args.id));
+              return { success: true };
+            }
           }
-          const count = await client.count(resourcePath, params);
-          return { count };
-        },
-      });
-    }
-
-    if (resource.operations.includes('create')) {
-      tools.push({
-        name: `create_${resource.name}`,
-        description: `[WRITE] Create a new ${resource.name} in OfficeRnD. ${resource.description}. This tool writes data to OfficeRnD.`,
-        inputSchema: {
-          type: 'object',
-          properties: {
-            data: {
-              type: 'object',
-              description: `The ${resource.name} data to create`,
-              additionalProperties: true,
-            },
-          },
-          required: ['data'],
-        },
-        handler: async (args) => {
-          const client = clientRef.current;
-          if (!client) throw new Error(NOT_CONFIGURED_MESSAGE);
-          return client.create(resourcePath, args.data);
-        },
-      });
-    }
-
-    if (resource.operations.includes('update')) {
-      tools.push({
-        name: `update_${resource.name}`,
-        description: `[WRITE] Update an existing ${resource.name} in OfficeRnD. ${resource.description}. This tool writes data to OfficeRnD.`,
-        inputSchema: {
-          type: 'object',
-          properties: {
-            id: { type: 'string', description: `The ${resource.name} ID` },
-            data: {
-              type: 'object',
-              description: 'The fields to update',
-              additionalProperties: true,
-            },
-          },
-          required: ['id', 'data'],
-        },
-        handler: async (args) => {
-          const client = clientRef.current;
-          if (!client) throw new Error(NOT_CONFIGURED_MESSAGE);
-          return client.update(resourcePath, String(args.id), args.data);
-        },
-      });
-    }
-
-    if (resource.operations.includes('delete')) {
-      tools.push({
-        name: `delete_${resource.name}`,
-        description: `[WRITE] Delete a ${resource.name} from OfficeRnD by ID. ${resource.description}. This tool permanently removes the record.`,
-        inputSchema: {
-          type: 'object',
-          properties: {
-            id: { type: 'string', description: `The ${resource.name} ID` },
-          },
-          required: ['id'],
-        },
-        handler: async (args) => {
-          const client = clientRef.current;
-          if (!client) throw new Error(NOT_CONFIGURED_MESSAGE);
-          await client.delete(resourcePath, String(args.id));
-          return { success: true };
+          const result = await client.http.request(contract.method, route, args.data, query);
+          return result ?? { success: true };
         },
       });
     }
@@ -272,45 +170,16 @@ export function buildTools(clientRef: { current: OfficeRnDClient | null }): Tool
 
   tools.push(
     {
-      name: 'find_available_rooms',
-      description:
-        'Find available meeting rooms for a time range. Returns rooms with availability.',
-      inputSchema: {
-        type: 'object',
-        properties: {
-          start: {
-            type: 'string',
-            description: 'Start datetime ISO 8601 (e.g. 2024-01-15T09:00:00Z)',
-          },
-          end: {
-            type: 'string',
-            description: 'End datetime ISO 8601 (e.g. 2024-01-15T10:00:00Z)',
-          },
-          locationId: { type: 'string', description: 'Optional location/office ID to filter by' },
-          capacity: { type: 'number', description: 'Minimum room capacity required' },
-        },
-        required: ['start', 'end'],
-      },
-      handler: async (args) => {
-        const client = clientRef.current;
-        if (!client) throw new Error(NOT_CONFIGURED_MESSAGE);
-        return findAvailableRooms(client, {
-          start: String(args.start),
-          end: String(args.end),
-          locationId: args.locationId ? String(args.locationId) : undefined,
-          capacity: typeof args.capacity === 'number' ? args.capacity : undefined,
-        });
-      },
-    },
-    {
       name: 'find_memberships_expiring_soon',
       description: 'Find memberships expiring within a specified number of days.',
       inputSchema: {
         type: 'object',
         properties: {
           daysUntilExpiry: {
-            type: 'number',
-            description: 'Number of days to look ahead (default: 30)',
+            type: 'integer',
+            minimum: 0,
+            maximum: 36500,
+            description: 'Number of UTC calendar days to look ahead (default: 30)',
           },
           locationId: { type: 'string', description: 'Optional location/office ID' },
         },
@@ -327,37 +196,56 @@ export function buildTools(clientRef: { current: OfficeRnDClient | null }): Tool
     },
     {
       name: 'get_todays_visitors',
-      description: 'Get all visitors scheduled or checked in for today.',
+      description:
+        'List visit records with a visitor ID whose start falls today in the selected time zone.',
       inputSchema: {
         type: 'object',
         properties: {
+          timeZone: {
+            type: 'string',
+            description: 'IANA time zone; defaults to UTC (example: America/Los_Angeles)',
+          },
           locationId: { type: 'string', description: 'Optional location/office ID' },
         },
       },
       handler: async (args) => {
         const client = clientRef.current;
         if (!client) throw new Error(NOT_CONFIGURED_MESSAGE);
-        return todaysVisitors(client, args.locationId ? String(args.locationId) : undefined);
+        return todaysVisitors(
+          client,
+          args.locationId ? String(args.locationId) : undefined,
+          typeof args.timeZone === 'string' ? args.timeZone : undefined,
+        );
       },
     },
     {
       name: 'get_todays_bookings',
-      description: 'Get all room/resource bookings for today.',
+      description:
+        'List non-cancelled booking occurrences in today’s date window, including recurring instances.',
       inputSchema: {
         type: 'object',
         properties: {
+          timeZone: {
+            type: 'string',
+            description: 'IANA time zone; defaults to UTC (example: America/Los_Angeles)',
+          },
           locationId: { type: 'string', description: 'Optional location/office ID' },
         },
       },
       handler: async (args) => {
         const client = clientRef.current;
         if (!client) throw new Error(NOT_CONFIGURED_MESSAGE);
-        return todaysBookings(client, args.locationId ? String(args.locationId) : undefined);
+        return todaysBookings(
+          client,
+          args.locationId ? String(args.locationId) : undefined,
+          typeof args.timeZone === 'string' ? args.timeZone : undefined,
+        );
       },
     },
     {
       name: 'get_unpaid_invoices',
-      description: 'Get all unpaid invoices. Useful for billing review.',
+      description:
+        'List invoice payment documents awaiting payment, partially paid, failed or pending. Excludes drafts.',
       inputSchema: {
         type: 'object',
         properties: {
@@ -383,7 +271,7 @@ export function buildTools(clientRef: { current: OfficeRnDClient | null }): Tool
       handler: async (args) => {
         const client = clientRef.current;
         if (!client) throw new Error(NOT_CONFIGURED_MESSAGE);
-        return membersByCompany(client, String(args.companyId));
+        return membersByCompany(client, typeof args.companyId === 'string' ? args.companyId : '');
       },
     },
     {
@@ -404,7 +292,7 @@ export function buildTools(clientRef: { current: OfficeRnDClient | null }): Tool
     {
       name: 'get_inventory',
       description:
-        'Get a consolidated inventory of all bookable resources, resource types, and pricing rates in a single response. Reduces multi-call pagination overhead.',
+        'Get resources at the selected location, plus organization-wide resource types and rates.',
       inputSchema: {
         type: 'object',
         properties: {
@@ -431,58 +319,64 @@ export function buildTools(clientRef: { current: OfficeRnDClient | null }): Tool
       handler: async (args) => {
         const client = clientRef.current;
         if (!client) throw new Error(NOT_CONFIGURED_MESSAGE);
-        return client.get(`/resource-rates/${String(args.resourceRateId)}`, 'cancellation-policy');
+        if (
+          typeof args.resourceRateId !== 'string' ||
+          !/^[a-zA-Z0-9_-]+$/.test(args.resourceRateId)
+        )
+          throw new Error('Invalid resource rate ID');
+        return client.http.get(`/resource-rates/${args.resourceRateId}/cancellation-policy`);
       },
     },
-    {
-      name: 'preview_checkout',
+    ...(['preview', 'execute'] as const).map((action): ToolDefinition => ({
+      name: action + '_checkout',
       description:
-        'Preview a checkout (GET /checkout/summary) to see pricing, fees, taxes, and proration before committing to a plan, membership, or booking purchase. Read-only — makes no changes.',
+        action === 'preview'
+          ? 'Preview checkout pricing without placing an order. Uses POST /checkout/summary.'
+          : '[WRITE] Finalize checkout. This may create an invoice, charge a payment method, or send notifications. Review the preview and billing options first.',
       inputSchema: {
         type: 'object',
-        properties: {
-          filters: {
-            type: 'object',
-            description:
-              'Checkout summary query parameters, e.g. memberId, planId, resourceId, startDate',
-            additionalProperties: true,
-          },
-        },
-      },
-      handler: async (args) => {
-        const client = clientRef.current;
-        if (!client) throw new Error(NOT_CONFIGURED_MESSAGE);
-        const params: Record<string, string | number | boolean | undefined> = {};
-        if (args.filters && typeof args.filters === 'object') {
-          Object.assign(
-            params,
-            args.filters as Record<string, string | number | boolean | undefined>,
-          );
-        }
-        return client.http.get('/checkout/summary', params);
-      },
-    },
-    {
-      name: 'execute_checkout',
-      description:
-        '[WRITE] Execute a checkout (POST /checkout) to finalize a plan, membership, or booking purchase, including billing and payment. This tool writes data to OfficeRnD — prefer preview_checkout first to confirm pricing.',
-      inputSchema: {
-        type: 'object',
-        properties: {
-          data: {
-            type: 'object',
-            description: 'The checkout payload (member, plan/resource selection, payment details)',
-            additionalProperties: true,
-          },
-        },
+        additionalProperties: false,
         required: ['data'],
+        properties: {
+          data: checkoutSchemas[action],
+          enforceBookingPolicy: {
+            type: 'boolean',
+            description: 'Apply member and booking policy checks to booking checkouts.',
+          },
+        },
       },
       handler: async (args) => {
         const client = clientRef.current;
         if (!client) throw new Error(NOT_CONFIGURED_MESSAGE);
-        return client.http.post('/checkout', args.data);
+        const data = args.data as Record<string, unknown> | undefined;
+        if (!data || typeof data.member !== 'string' || !data.member.trim())
+          throw new Error('Checkout requires data.member');
+        const hasItems = [data.memberships, data.fees].some(
+          (items) => Array.isArray(items) && items.length > 0,
+        );
+        const hasBooking =
+          typeof data.booking === 'object' && data.booking !== null && !Array.isArray(data.booking);
+        if (hasBooking === hasItems) throw new Error('Provide a booking or memberships/fees');
+        if (
+          action === 'execute' &&
+          (!data.options || typeof data.options !== 'object' || Array.isArray(data.options))
+        )
+          throw new Error('Checkout requires data.options');
+        if (
+          args.enforceBookingPolicy !== undefined &&
+          typeof args.enforceBookingPolicy !== 'boolean'
+        )
+          throw new Error('enforceBookingPolicy must be boolean');
+        const path = action === 'preview' ? '/checkout/summary' : '/checkout';
+        return client.http.post(
+          path +
+            (args.enforceBookingPolicy === undefined
+              ? ''
+              : '?enforceBookingPolicy=' + args.enforceBookingPolicy),
+          data,
+        );
       },
-    },
+    })),
     {
       name: 'health_check',
       description:
@@ -567,6 +461,8 @@ export function createServer(initialClient: OfficeRnDClient | null = null): Serv
 
   const clientRef = { current: initialClient };
   const tools = buildTools(clientRef);
+  const validator = new AjvJsonSchemaValidator();
+  const validators = new Map<string, ReturnType<AjvJsonSchemaValidator['getValidator']>>();
   const toolMap = new Map(tools.map((tool) => [tool.name, tool]));
 
   server.setRequestHandler(ListToolsRequestSchema, async () => ({
@@ -574,6 +470,15 @@ export function createServer(initialClient: OfficeRnDClient | null = null): Serv
       name: tool.name,
       description: tool.description,
       inputSchema: tool.inputSchema,
+      annotations: {
+        readOnlyHint:
+          /^(list_|get_|find_|count_)/.test(tool.name) ||
+          ['preview_checkout', 'health_check'].includes(tool.name),
+        destructiveHint:
+          !/^(list_|get_|find_|count_|create_)/.test(tool.name) &&
+          !['preview_checkout', 'health_check', 'configure_officernd'].includes(tool.name),
+        openWorldHint: tool.name !== 'configure_officernd',
+      },
     })),
   }));
 
@@ -589,9 +494,18 @@ export function createServer(initialClient: OfficeRnDClient | null = null): Serv
     }
 
     try {
-      const result = await tool.handler((args ?? {}) as Record<string, unknown>);
+      const input = args ?? {};
+      let validate = validators.get(name);
+      if (!validate) {
+        validate = validator.getValidator(tool.inputSchema);
+        validators.set(name, validate);
+      }
+      const validation = validate(input);
+      if (!validation.valid) throw new Error(`Invalid arguments: ${validation.errorMessage}`);
+      const result = await tool.handler(input);
       return {
-        content: [{ type: 'text', text: JSON.stringify(result, null, 2) }],
+        content:
+          result === undefined ? [] : [{ type: 'text', text: JSON.stringify(result, null, 2) }],
       };
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);

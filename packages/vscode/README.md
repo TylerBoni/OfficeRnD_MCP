@@ -11,35 +11,29 @@ VS Code extension for configuring the OfficeRnD MCP server.
 
 ## MCP server capabilities
 
-The OfficeRnD MCP server this extension configures supports **full CRUD operations** — it is not limited to read-only access. Your AI assistant can:
-
-- **Read** — list, get, count, and search any OfficeRnD resource
-- **Create** — add new members, bookings, visitors, invoices, and more
-- **Update** — modify existing records
-- **Delete** — remove records from OfficeRnD
-
-Write tools are prefixed with `[WRITE]` in their descriptions so your AI can identify them at a glance. Ask your assistant to call `health_check` for a live listing of all available read and write tools.
+This fork exposes the OfficeRnD Flex v2 operations listed in the [tool audit](../../docs/audit/README.md). Which calls succeed depends on the scopes granted to your OfficeRnD application. The `health_check` tool reports available read and write tools.
 
 ## Quick start
 
-1. Install the **OfficeRnD MCP** extension.
-2. Run **OfficeRnD: Configure Connection**.
-3. Enter your **Client ID**, **Client Secret**, and optional **Organization Slug**.
-4. Run **OfficeRnD: Test Connection** to verify your credentials.
-5. Run **OfficeRnD: Generate MCP Configuration** to create `.vscode/mcp.json`.
-6. Set `OFFICERND_CLIENT_ID` and `OFFICERND_CLIENT_SECRET` in your environment before starting your MCP client.
+1. Build the fork using the [project instructions](../../README.md).
+2. Run **OfficeRnD: Configure Connection** in VS Code. Enter your client ID, client secret and organization slug.
+3. Set `officernd.scopes` to the scopes granted to your OfficeRnD application. Run **OfficeRnD: Test Connection** to test the OAuth credentials.
+4. Run **OfficeRnD: Generate MCP Configuration** and review `.vscode/mcp.json`. This command replaces the file. If your workspace has other MCP servers, save a copy before generating.
+5. Set `OFFICERND_CLIENT_ID` and `OFFICERND_CLIENT_SECRET` in the environment of your MCP client. The generated configuration uses environment references, independently of the extension's secret storage.
 
-Example generated configuration:
+The generated configuration invokes `officernd-mcp`. If this command does not resolve to your built fork, use `node` and the absolute path to its CLI. A sample configuration follows.
 
 ```json
 {
   "servers": {
     "officernd": {
-      "command": "officernd-mcp",
+      "command": "node",
+      "args": ["/path/to/OfficeRnD_MCP/packages/mcp/dist/bin/cli.js"],
       "env": {
         "OFFICERND_CLIENT_ID": "${env:OFFICERND_CLIENT_ID}",
         "OFFICERND_CLIENT_SECRET": "${env:OFFICERND_CLIENT_SECRET}",
         "OFFICERND_ORG": "your-org-slug",
+        "OFFICERND_SCOPES": "flex.community.members.read",
         "OFFICERND_API_VERSION": "v2"
       }
     }
@@ -56,15 +50,10 @@ Example generated configuration:
 - **OfficeRnD: Clear Credentials**
 - **OfficeRnD: Generate MCP Configuration**
 - **OfficeRnD: Open Logs**
-- **OfficeRnD: Add All Scopes** — Populates `officernd.scopes` in your settings with all available OfficeRnD Flex API scopes
+- **OfficeRnD: Add All Scopes** — Populates `officernd.scopes` in your settings with the scopes listed in this extension
 
 ## Authentication
 
 OfficeRnD uses OAuth2 client credentials. Create an OAuth2 application in OfficeRnD, then copy the client ID and client secret into the extension.
 
 If the MCP server later receives authorization errors for specific resources, update the scopes assigned to your OfficeRnD OAuth2 application to match the API operations you want to use.
-
-## Learn more
-
-- Full project documentation: https://github.com/EmpathDesign/OfficeRnD_MCP/blob/main/README.md
-- OfficeRnD MCP server package: https://www.npmjs.com/package/@officernd/mcp

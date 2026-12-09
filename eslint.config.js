@@ -30,6 +30,7 @@ export default [
         fetch: 'readonly',
         Response: 'readonly',
         Request: 'readonly',
+        RequestInit: 'readonly',
         Headers: 'readonly',
         NodeJS: 'readonly',
         TextEncoder: 'readonly',

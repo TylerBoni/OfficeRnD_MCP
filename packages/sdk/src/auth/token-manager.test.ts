@@ -108,7 +108,27 @@ describe('TokenManager', () => {
     const fetchMock = vi.fn(async () => new Response('boom', { status: 500 }));
     vi.stubGlobal('fetch', fetchMock);
 
-    await expect(manager.getToken()).rejects.toThrow('OAuth2 token request failed: 500 boom');
+    await expect(manager.getToken()).rejects.toThrow('OAuth2 token request failed: 500');
+  });
+
+  it('rejects an explicitly partial grant before caching the token', async () => {
+    const manager = new TokenManager({ ...config, scopes: ['one', 'two'] });
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue(
+        Response.json({
+          access_token: 'test',
+          expires_in: 3600,
+          scope: 'one',
+        }),
+      ),
+    );
+    await expect(manager.getToken()).rejects.toThrow('requested scopes: two');
+  });
+
+  it('refuses a successful response without a usable token', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(Response.json({ expires_in: 3600 })));
+    await expect(new TokenManager(config).getToken()).rejects.toThrow('invalid token response');
   });
 
   it('invalidate clears cache', async () => {

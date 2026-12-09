@@ -1,0 +1,39 @@
+services:
+  mcp:
+    build: .
+    restart: unless-stopped
+    init: true
+    read_only: true
+    user: '${MCP_UID:-1000}:${MCP_GID:-1000}'
+    cap_drop: [ALL]
+    security_opt: ['no-new-privileges:true']
+    volumes:
+      - type: bind
+        source: ${MCP_CREDENTIALS_FILE:-./credentials.env}
+        target: /run/secrets/officernd.env
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${MCP_SCOPES_FILE:-${MCP_CREDENTIALS_FILE:-./credentials.env}}
+        target: /run/secrets/scopes.env
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${MCP_SOCKET_DIR:-./ipc}
+        target: /ipc
+        bind:
+          create_host_path: false
+    healthcheck:
+      test:
+        [
+          'CMD',
+          'node',
+          '-e',
+          "const s=require('node:net').connect('/ipc/mcp.sock',()=>s.end());s.on('error',()=>process.exit(1))",
+        ]
+      interval: 30s
+      timeout: 5s
+      start_period: 10s
+      retries: 3

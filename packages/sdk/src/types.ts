@@ -17,8 +17,11 @@ export interface TokenResponse {
 }
 
 export interface PagedResponse<T> {
-  data: T[];
-  nextCursor?: string;
+  results: T[];
+  cursorNext?: string | null;
+  cursorPrev?: string | null;
+  rangeStart?: number;
+  rangeEnd?: number;
 }
 
 export interface ApiError {

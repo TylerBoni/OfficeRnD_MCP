@@ -1,5 +1,5 @@
 /**
- * Complete list of all available OfficeRnD Flex API OAuth2 scopes.
+ * Flex v2 scopes offered by this version of the extension.
  * Used by the "Add All Scopes" command to populate the scopes configuration.
  */
 export const ALL_SCOPES: readonly string[] = [
@@ -113,6 +113,7 @@ export const ALL_SCOPES: readonly string[] = [
   'flex.community.memberships.update',
   'flex.community.memberships.delete',
   'flex.community.receptionFlows.read',
+  'flex.community.comments.read',
   // Settings
   'flex.settings.webhooks.read',
   'flex.settings.webhooks.create',
@@ -131,4 +132,6 @@ export const ALL_SCOPES: readonly string[] = [
   'flex.user.auth.impersonate',
   'flex.user.auth.verify',
   'flex.user.password.update',
+  'flex.user.userRoles.read',
+  'flex.user.profile.read',
 ];

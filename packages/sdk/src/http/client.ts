@@ -44,65 +44,57 @@ export class HttpClient {
       }
     }
 
-    let lastError: Error = new Error('Request failed');
-
-    for (let attempt = 0; attempt <= MAX_RETRIES; attempt += 1) {
+    const readOnly = method.toUpperCase() === 'GET';
+    let refreshed = false;
+    for (let attempt = 0; ; attempt += 1) {
+      const token = await this.tokenManager.getToken();
+      const headers: Record<string, string> = {
+        Authorization: `Bearer ${token}`,
+        Accept: 'application/json',
+      };
+      if (body !== undefined) headers['Content-Type'] = 'application/json';
+      const payload = body === undefined ? undefined : JSON.stringify(body);
+      this.logger.debug({ method, path, attempt }, 'HTTP request');
+      let response: Response;
       try {
-        const token = await this.tokenManager.getToken();
-        const headers: Record<string, string> = {
-          Authorization: `Bearer ${token}`,
-          Accept: 'application/json',
-        };
-        if (body !== undefined) {
-          headers['Content-Type'] = 'application/json';
-        }
-
-        this.logger.debug({ method, url, attempt }, 'HTTP request');
-
-        const response = await fetch(url, {
-          method,
-          headers,
-          body: body !== undefined ? JSON.stringify(body) : undefined,
-        });
-
-        if (response.status === 429) {
-          const retryAfterHeader = response.headers.get('Retry-After');
-          const retryAfterSeconds = Number.parseInt(retryAfterHeader ?? '2', 10);
-          const retryAfterMs = Number.isNaN(retryAfterSeconds)
-            ? BASE_DELAY_MS
-            : retryAfterSeconds * 1000;
-          this.logger.warn({ retryAfterMs }, 'Rate limited, waiting');
-          await this.sleep(retryAfterMs);
-          continue;
-        }
-
-        if (response.status === 401 && attempt === 0) {
-          this.logger.warn('Unauthorized response, invalidating token and retrying once');
-          this.tokenManager.invalidate();
-          continue;
-        }
-
-        if (!response.ok) {
-          const text = await response.text().catch(() => '');
-          throw new Error(`HTTP ${response.status}: ${text}`.trim());
-        }
-
-        if (response.status === 204) {
-          return undefined as T;
-        }
-
-        return (await response.json()) as T;
+        response = await fetch(url, { method, headers, body: payload, redirect: 'error' });
       } catch (error) {
-        lastError = error instanceof Error ? error : new Error(String(error));
-        if (attempt < MAX_RETRIES) {
-          const delay = Math.round(BASE_DELAY_MS * 2 ** attempt * (0.5 + Math.random() * 0.5));
-          this.logger.warn({ attempt, delay, error: lastError.message }, 'Retrying request');
-          await this.sleep(delay);
+        // A timeout can follow a successful payment or booking. Never replay a write.
+        if (!readOnly || attempt >= MAX_RETRIES) throw error;
+        await this.sleep(BASE_DELAY_MS * 2 ** attempt);
+        continue;
+      }
+      if (response.status === 401) {
+        this.tokenManager.invalidate();
+        if (readOnly && !refreshed && attempt < MAX_RETRIES) {
+          refreshed = true;
+          await response.body?.cancel();
+          continue;
         }
       }
+      if (readOnly && attempt < MAX_RETRIES && [429, 502, 503, 504].includes(response.status)) {
+        const after = response.headers.get('Retry-After');
+        const delay =
+          after === null
+            ? BASE_DELAY_MS * 2 ** attempt
+            : /^\d+$/.test(after)
+              ? Number(after) * 1000
+              : Date.parse(after) - Date.now();
+        // Let the caller handle long server-mandated backoffs rather than retrying early.
+        if (Number.isFinite(delay) && delay <= 30_000) {
+          await response.body?.cancel();
+          await this.sleep(Math.max(0, delay));
+          continue;
+        }
+      }
+      if (!response.ok) {
+        const text = await response.text().catch(() => '');
+        throw new Error(`HTTP ${response.status}: ${text}`.trim());
+      }
+      if (response.status === 204 || response.status === 205) return undefined as T;
+      const text = await response.text();
+      return text.length ? (JSON.parse(text) as T) : (undefined as T);
     }
-
-    throw lastError;
   }
 
   async get<T>(
@@ -133,10 +125,10 @@ export class HttpClient {
       return this.config.baseUrl;
     }
 
-    const version = this.config.apiVersion ?? 'v1';
+    const version = this.config.apiVersion ?? 'v2';
     const baseUrl = version === 'v2' ? BASE_URL_V2 : BASE_URL_V1;
     if (this.config.organizationSlug) {
-      return `${baseUrl}/${this.config.organizationSlug}`;
+      return `${baseUrl}/${encodeURIComponent(this.config.organizationSlug)}`;
     }
 
     return baseUrl;

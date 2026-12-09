@@ -138,17 +138,8 @@ jobs:
             - `officernd-mcp-vscode` — VS Code extension
 
             ### Installation
-            ```bash
-            npm install -g @officernd/mcp
-            ```
-
-            ### Quick Start
-            ```bash
-            export OFFICERND_CLIENT_ID=your_client_id
-            export OFFICERND_CLIENT_SECRET=your_client_secret
-            export OFFICERND_ORG=your_org_slug
-            officernd-mcp
-            ```
+            Build the fork from this release tag. See the repository's deployment
+            guide for Docker Compose and private tunnel setup.
 
             See the [README](https://github.com/${{ github.repository }}/blob/main/README.md) for full documentation.
           files: artifacts/*

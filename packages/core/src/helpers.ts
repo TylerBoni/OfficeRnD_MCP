@@ -1,105 +1,116 @@
 import type { OfficeRnDClient } from '@officernd/sdk';
 
-export interface AvailableRoomOptions {
-  start: string;
-  end: string;
-  locationId?: string;
-  capacity?: number;
-}
-
 export interface MembershipFilter {
   daysUntilExpiry?: number;
   locationId?: string;
 }
 
-export async function findAvailableRooms(
-  client: OfficeRnDClient,
-  options: AvailableRoomOptions,
-): Promise<unknown[]> {
-  const params: Record<string, string | number | boolean | undefined> = {
-    available: true,
-    startDate: options.start,
-    endDate: options.end,
-    ...(options.locationId ? { officeId: options.locationId } : {}),
-    ...(options.capacity ? { minCapacity: options.capacity } : {}),
-  };
+const DAY = 86_400_000;
 
-  return client.list('/resources', params);
+function locationFilter(location?: string): Record<string, string> {
+  return location ? { location } : {};
+}
+
+/** Find midnight boundaries in the requested time zone, including 23/25-hour DST days. */
+export function todayWindow(timeZone = 'UTC', now = new Date()): [string, string] {
+  const fmt = new Intl.DateTimeFormat('en-US', {
+    timeZone,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  });
+  const dayAt = (ms: number) => {
+    const p = Object.fromEntries(fmt.formatToParts(ms).map((v) => [v.type, v.value]));
+    return p.year + p.month + p.day;
+  };
+  const t = now.getTime(),
+    key = dayAt(t);
+  const boundary = (lo: number, hi: number, after: boolean) => {
+    while (hi - lo > 1) {
+      const mid = Math.floor((lo + hi) / 2),
+        day = dayAt(mid);
+      if (after ? day > key : day >= key) hi = mid;
+      else lo = mid;
+    }
+    return new Date(hi).toISOString();
+  };
+  return [boundary(t - 2 * DAY, t, false), boundary(t, t + 2 * DAY, true)];
 }
 
 export async function membershipsExpiringSoon(
   client: OfficeRnDClient,
   options: MembershipFilter = {},
 ): Promise<unknown[]> {
-  const daysUntilExpiry = options.daysUntilExpiry ?? 30;
-  const now = new Date();
-  const future = new Date(now.getTime() + daysUntilExpiry * 24 * 60 * 60 * 1000);
-
-  const params: Record<string, string | number | boolean | undefined> = {
-    status: 'active',
-    endDate_lte: future.toISOString().split('T')[0],
-    ...(options.locationId ? { officeId: options.locationId } : {}),
-  };
-
-  return client.list('/memberships', params);
+  const days = options.daysUntilExpiry ?? 30;
+  if (!Number.isSafeInteger(days) || days < 0 || days > 36500)
+    throw new Error('daysUntilExpiry must be an integer from 0 to 36500');
+  const now = Date.now();
+  const start = new Date(now).toISOString().slice(0, 10);
+  const end = new Date(now + days * DAY).toISOString().slice(0, 10);
+  const rows = await client.list<{ endDate?: string | null }>('/memberships', {
+    calculatedStatus: 'active',
+    ...locationFilter(options.locationId),
+  });
+  return rows.filter(
+    (row) =>
+      typeof row.endDate === 'string' &&
+      row.endDate.slice(0, 10) >= start &&
+      row.endDate.slice(0, 10) <= end,
+  );
 }
 
 export async function todaysVisitors(
   client: OfficeRnDClient,
-  locationId?: string,
+  location?: string,
+  timeZone?: string,
 ): Promise<unknown[]> {
-  const today = new Date().toISOString().split('T')[0];
-  const params: Record<string, string | number | boolean | undefined> = {
-    date: today,
-    ...(locationId ? { officeId: locationId } : {}),
-  };
-
-  return client.list('/visitors', params);
+  const [start, end] = todayWindow(timeZone);
+  const visits = await client.list<{ visitor?: string }>('/visits', {
+    'start[$gte]': start,
+    'start[$lt]': end,
+    ...locationFilter(location),
+  });
+  return visits.filter((visit) => Boolean(visit.visitor));
 }
 
 export async function todaysBookings(
   client: OfficeRnDClient,
-  locationId?: string,
+  location?: string,
+  timeZone?: string,
 ): Promise<unknown[]> {
-  const today = new Date().toISOString().split('T')[0];
-  const params: Record<string, string | number | boolean | undefined> = {
-    startDate: today,
-    endDate: today,
-    ...(locationId ? { officeId: locationId } : {}),
-  };
-
-  return client.list('/bookings', params);
+  const [seriesStart, seriesEnd] = todayWindow(timeZone);
+  return client.list('/bookings/occurrences', {
+    seriesStart,
+    seriesEnd: new Date(Date.parse(seriesEnd) - 1).toISOString(),
+    isCancelled: false,
+    ...locationFilter(location),
+  });
 }
 
 export async function unpaidInvoices(
   client: OfficeRnDClient,
-  locationId?: string,
+  location?: string,
 ): Promise<unknown[]> {
-  const params: Record<string, string | number | boolean | undefined> = {
-    status: 'unpaid',
-    ...(locationId ? { officeId: locationId } : {}),
-  };
-
-  return client.list('/invoices', params);
+  return client.list('/payments', {
+    documentType: 'invoice',
+    'status[$in]': 'awaiting_payment,partially_paid,failed,pending',
+    ...locationFilter(location),
+  });
 }
 
 export async function membersByCompany(
   client: OfficeRnDClient,
-  companyId: string,
+  company: string,
 ): Promise<unknown[]> {
-  return client.list('/members', { companyId });
+  if (!company || typeof company !== 'string') throw new Error('Company ID required');
+  return client.list('/members', { company });
 }
 
 export async function activeMembers(
   client: OfficeRnDClient,
-  locationId?: string,
+  location?: string,
 ): Promise<unknown[]> {
-  const params: Record<string, string | number | boolean | undefined> = {
-    status: 'active',
-    ...(locationId ? { officeId: locationId } : {}),
-  };
-
-  return client.list('/members', params);
+  return client.list('/members', { status: 'active', ...locationFilter(location) });
 }
 
 export interface InventoryResult {
@@ -110,17 +121,12 @@ export interface InventoryResult {
 
 export async function getInventory(
   client: OfficeRnDClient,
-  locationId?: string,
+  location?: string,
 ): Promise<InventoryResult> {
-  const params: Record<string, string | number | boolean | undefined> = locationId
-    ? { officeId: locationId }
-    : {};
-
   const [resources, resourceTypes, rates] = await Promise.all([
-    client.list('/resources', params),
-    client.list('/resource-types', params),
-    client.list('/resource-rates', params),
+    client.list('/resources', locationFilter(location)),
+    client.list('/resource-types', {}),
+    client.list('/resource-rates', {}),
   ]);
-
   return { resources, resourceTypes, rates };
 }
